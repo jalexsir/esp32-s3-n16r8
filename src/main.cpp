@@ -34,7 +34,7 @@ const unsigned long ALERT_BLINK_HALF_MS  = 250;      // півперіод бл�
 #define LED_PIN 10                                   // звичайний червоний світлодіод на макетці
 #define SHOCK_PIN 11                                 // сигнальний пін датчика вібрації KY-031
 #define BAR_PIN 12                                   // пін даних (DI) світлодіодної планки
-#define BUZZER_PIN 13                                // зумер (через транзистор або резистор 220 Ом)
+#define BUZZER_PIN 14                                // зумер (через транзистор або резистор 220 Ом)
 #define I2C_SDA 8                                    // лінія даних I2C екрана
 #define I2C_SCL 9                                    // лінія тактування I2C екрана
 
