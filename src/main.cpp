@@ -12,8 +12,11 @@
 #include <time.h>                                    // робота з датою й часом
 
 // ---------- Wi-Fi та UA Siren API ----------       // розділ: мережа та сервіс тривог
-const char* WIFI_SSID = "Xia";                       // назва Wi-Fi мережі (2.4 ГГц)
-const char* WIFI_PASS = "Glock19_2022";              // пароль Wi-Fi мережі
+#if __has_include("secrets.h")                       // назва мережі й пароль лежать окремо, поза git
+#include "secrets.h"                                 // WIFI_SSID і WIFI_PASS
+#else
+#error "Скопіюйте include/secrets.example.h як include/secrets.h і впишіть Wi-Fi"
+#endif
 
 // API тривог: дзеркало UkraineAlarm v3 без ключа    // документація: https://siren.pp.ua/docs/?api=v3
 const char* ALERTS_REGION_ID = "632";                // номер регіону: 632 - Івано-Франківська громада (список: /api/v3/regions)
