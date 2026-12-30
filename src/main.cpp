@@ -818,8 +818,8 @@ void announceAlert(AlertLevel lvl) {                 // подає сигнал,
   if (lvl == ALERT_NONE && cachedAlert != ALERT_NONE) return; // сервер відбою не підтверджував
   announcedAlert = lvl;                              // запам'ятовуємо новий рівень
   Serial.printf("Buzzer: alert level %d\n", (int)lvl); // повідомляємо в монітор
-  if (lvl == ALERT_RED) playSound(SND_RED, 6);       // червона: близько 9 секунд
-  else if (lvl == ALERT_YELLOW) playSound(SND_YELLOW, 4); // жовта: близько 5 секунд
+  if (lvl == ALERT_RED) playSound(SND_RED, 3);       // червона: 3 повтори, 4,5 секунди
+  else if (lvl == ALERT_YELLOW) playSound(SND_YELLOW, 2); // жовта: 2 повтори, близько 2 секунд
   else playSound(SND_CLEAR, 1);                      // відбій
 }
 
