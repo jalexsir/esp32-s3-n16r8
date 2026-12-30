@@ -31,6 +31,7 @@ const unsigned long ALERT_BLINK_HALF_MS  = 250;      // півперіод бл�
 #define LED_PIN 10                                   // звичайний червоний світлодіод на макетці
 #define SHOCK_PIN 11                                 // сигнальний пін датчика вібрації KY-031
 #define BAR_PIN 12                                   // пін даних (DI) світлодіодної планки
+#define BUZZER_PIN 13                                // зумер (через транзистор або резистор 220 Ом)
 #define I2C_SDA 8                                    // лінія даних I2C екрана
 #define I2C_SCL 9                                    // лінія тактування I2C екрана
 
@@ -738,9 +739,82 @@ void updateFiveRedBlinks() {                         // веде блиманн�
   }                                                  // кінець розгалуження
 }                                                    // кінець updateFiveRedBlinks
 
+// ---------- Зумер ----------                       // розділ: звукові сигнали
+struct Note { uint16_t freq; uint16_t ms; };         // один звук: частота (0 - тиша) і тривалість, мс
+const Note SND_BOOT[]   = {{1000, 150}, {0, 100}, {2700, 150}}; // старт плати: перевірка, що зумер під'єднано
+const Note SND_RED[]    = {{2000, 300}, {2700, 300}, {2000, 300}, {2700, 300}, {0, 300}}; // червона тривога: сирена з двох тонів
+const Note SND_YELLOW[] = {{2300, 200}, {0, 200}, {2300, 200}, {0, 600}}; // жовта тривога: подвійні короткі сигнали
+const Note SND_CLEAR[]  = {{2000, 1500}};            // відбій: один довгий рівний сигнал
+
+const Note* sndNotes = nullptr;                      // мелодія, що зараз грає (nullptr - тиша)
+size_t sndCount = 0;                                 // скільки в ній звуків
+size_t sndIndex = 0;                                 // який звук грає зараз
+int sndRepeats = 0;                                  // скільки разів ще зіграти мелодію, разом із поточним
+unsigned long sndNoteStartMs = 0;                    // коли почався поточний звук
+unsigned long sndEndedMs = 0;                        // коли зумер замовк
+AlertLevel announcedAlert = ALERT_NONE;              // про який рівень уже повідомили звуком
+
+void buzzerBegin() {                                 // готує пін зумера (функції ШІМ різні в ядрах 2.x і 3.x)
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcAttach(BUZZER_PIN, 2000, 10);                  // ядро 3.x: канал обирається автоматично
+#else
+  ledcSetup(0, 2000, 10);                            // ядро 2.x: канал 0, 10 біт
+  ledcAttachPin(BUZZER_PIN, 0);                      // під'єднуємо пін до каналу 0
+#endif
+}
+
+void buzzerTone(uint32_t freq) {                     // вмикає звук заданої частоти, 0 - тиша
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcWriteTone(BUZZER_PIN, freq);                   // ядро 3.x: звертаємось за номером піна
+#else
+  ledcWriteTone(0, freq);                            // ядро 2.x: звертаємось за номером каналу
+#endif
+}
+
+template <size_t N>                                  // N - довжина мелодії, рахується автоматично
+void playSound(const Note (&notes)[N], int repeats) { // починає мелодію (попередня переривається)
+  sndNotes = notes;                                  // запам'ятовуємо мелодію
+  sndCount = N;                                      // і її довжину
+  sndIndex = 0;                                      // починаємо з першого звуку
+  sndRepeats = repeats;                              // кількість повторів
+  sndNoteStartMs = millis();                         // час початку звуку
+  buzzerTone(notes[0].freq);                         // вмикаємо перший звук
+}
+
+void updateBuzzer() {                                // веде мелодію далі, не зупиняючи loop
+  if (!sndNotes) return;                             // нічого не грає - виходимо
+  unsigned long now = millis();                      // поточний час
+  if (now - sndNoteStartMs < sndNotes[sndIndex].ms) return; // поточний звук ще не закінчився
+  if (++sndIndex >= sndCount) {                      // мелодія дійшла кінця
+    sndIndex = 0;                                    // повертаємось на початок
+    if (--sndRepeats <= 0) {                         // повторів більше немає
+      sndNotes = nullptr;                            // мелодія закінчилась
+      sndEndedMs = now;                              // запам'ятовуємо, коли замовкли
+      buzzerTone(0);                                 // вимикаємо звук
+      return;                                        // виходимо
+    }
+  }
+  sndNoteStartMs = now;                              // час початку наступного звуку
+  buzzerTone(sndNotes[sndIndex].freq);               // вмикаємо його
+}
+
+void announceAlert(AlertLevel lvl) {                 // подає сигнал, коли рівень тривоги змінився
+  if (lvl == announcedAlert) return;                 // про цей рівень уже повідомили
+  // Стан міг зникнути через застарілі дані (немає зв'язку), а не через відбій: тоді мовчимо
+  if (lvl == ALERT_NONE && cachedAlert != ALERT_NONE) return; // сервер відбою не підтверджував
+  announcedAlert = lvl;                              // запам'ятовуємо новий рівень
+  if (lvl == ALERT_RED) playSound(SND_RED, 6);       // червона: близько 9 секунд
+  else if (lvl == ALERT_YELLOW) playSound(SND_YELLOW, 4); // жовта: близько 5 секунд
+  else playSound(SND_CLEAR, 1);                      // відбій
+}
+
+bool buzzerShaking() {                               // чи може зумер зараз трясти датчик вібрації
+  return sndNotes || (sndEndedMs > 0 && millis() - sndEndedMs < 200); // грає або щойно замовк
+}
 void checkShockSensor() {                            // перевіряє, чи був удар
   if (!shockFlag) return;                            // якщо прапорця немає - виходимо
   shockFlag = false;                                 // скидаємо прапорець
+  if (buzzerShaking()) return;                       // це міг бути сам зумер, а не удар
   unsigned long now = millis();                      // поточний час
   if (now - lastShockMs < SHOCK_DEBOUNCE_MS) return; // занадто швидко після попереднього - ігноруємо
   lastShockMs = now;                                 // запам'ятовуємо час удару
@@ -874,6 +948,9 @@ void setup() {                                       // виконується �
   pinMode(LED_PIN, OUTPUT);                          // пін червоного світлодіода - вихід
   digitalWrite(LED_PIN, LOW);                        // на старті світлодіод вимкнений
 
+  buzzerBegin();                                     // готуємо зумер
+  playSound(SND_BOOT, 1);                            // короткий сигнал старту
+
   strip.begin(); strip.clear(); strip.show();        // запускаємо, очищаємо й застосовуємо вбудований RGB
   bar.begin();   bar.clear();   bar.show();          // те саме для планки
 
@@ -900,6 +977,9 @@ void loop() {                                        // виконується �
   bool rateLimit429 = false;                         // стан 429 (екран прибрано, значення лишається для логіки)
   unsigned long nextMs = 0;                          // час наступного запиту (на екрані не показується)
   AlertLevel alert = getAlertState(sinceBuf, sizeof(sinceBuf), &rateLimit429, &nextMs); // читаємо стан тривоги з фонового потоку
+
+  announceAlert(alert);                              // сигнал, якщо тривога почалась, змінилась або скінчилась
+  updateBuzzer();                                    // ведемо мелодію зумера
 
   uint32_t wifiDrops = 0;                            // кількість розривів Wi-Fi
   uint8_t wifiReason = 0;                            // причина останнього розриву
