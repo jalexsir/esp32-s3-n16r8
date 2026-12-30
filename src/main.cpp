@@ -810,6 +810,7 @@ void updateBuzzer() {                                // веде мелодію 
     }
   }
   sndNoteStartMs = noteEnd;                          // рахуємо від кінця попереднього звуку, щоб темп не сповільнювався
+  if (now - noteEnd > 60) sndNoteStartMs = now;      // плата надовго відволіклась: граємо звук повністю, а не пропускаємо
   buzzerTone(sndNotes[sndIndex].freq);               // вмикаємо його
 }
 
@@ -818,6 +819,7 @@ void announceAlert(AlertLevel lvl) {                 // подає сигнал,
   // Стан міг зникнути через застарілі дані (немає зв'язку), а не через відбій: тоді мовчимо
   if (lvl == ALERT_NONE && cachedAlert != ALERT_NONE) return; // сервер відбою не підтверджував
   announcedAlert = lvl;                              // запам'ятовуємо новий рівень
+  Serial.printf("Buzzer: alert level %d\n", (int)lvl); // повідомляємо в монітор
   if (lvl == ALERT_RED) playSound(SND_RED, 6);       // червона: близько 9 секунд
   else if (lvl == ALERT_YELLOW) playSound(SND_YELLOW, 4); // жовта: близько 5 секунд
   else playSound(SND_CLEAR, 1);                      // відбій
@@ -838,9 +840,14 @@ void toggleMelody(unsigned long now) {               // удар: запуска
     sndNotes = nullptr;                              // більше нічого не грає
     sndEndedMs = now;                                // запам'ятовуємо, коли замовкли
     buzzerTone(0);                                   // вимикаємо звук
+    Serial.println("Buzzer: shock -> melody stop");  // повідомляємо в монітор
   } else if (activeAlert == ALERT_NONE) {            // під час тривоги мелодію не вмикаємо
     playSound(SND_MELODY, 1);                        // граємо один раз, далі зупиниться сама
-  } else return;                                     // тривога: нічого не перемкнули
+    Serial.println("Buzzer: shock -> melody start"); // повідомляємо в монітор
+  } else {                                           // триває тривога
+    Serial.println("Buzzer: shock ignored, alert is active"); // пояснюємо в моніторі, чому тихо
+    return;                                          // нічого не перемкнули
+  }
   melodyToggledMs = now;                             // запам'ятовуємо момент перемикання
 }
 
@@ -984,7 +991,6 @@ void setup() {                                       // виконується �
   digitalWrite(LED_PIN, LOW);                        // на старті світлодіод вимкнений
 
   buzzerBegin();                                     // готуємо зумер
-  playSound(SND_BOOT, 1);                            // короткий сигнал старту
 
   strip.begin(); strip.clear(); strip.show();        // запускаємо, очищаємо й застосовуємо вбудований RGB
   bar.begin();   bar.clear();   bar.show();          // те саме для планки
@@ -1002,6 +1008,8 @@ void setup() {                                       // виконується �
   WiFi.onEvent(onWiFiEvent);                         // підписуємось на події Wi-Fi
   startWiFiConnect(millis());                        // починаємо підключення до Wi-Fi
   xTaskCreatePinnedToCore(alertsTask, "alertsTask", 8192, nullptr, 1, nullptr, 0); // запускаємо фоновий потік запитів на ядрі 0 зі стеком 8 КБ
+  Serial.printf("Buzzer: GPIO %d, boot sound\n", BUZZER_PIN); // повідомляємо в монітор
+  playSound(SND_BOOT, 1);                            // короткий сигнал старту, коли вся довга підготовка вже позаду
 }                                                    // кінець setup
 
 void loop() {                                        // виконується безперервно після setup
