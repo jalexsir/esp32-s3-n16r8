@@ -757,31 +757,11 @@ const Note SND_MELODY[] = {                          // мелодія, 4 с
   N(349, 350), N(523, 150), N(440, 1000),            // фа, до, ля (довга)
 };
 #undef N
-// Своя пісня: файл .ino з github.com/robsoncouto/arduino-songs, збережений без змін як include/song.h (поза git)
-#if __has_include("song.h")
-namespace song {                                     // окремий простір імен, щоб setup, loop і змінні пісні не заважали нашим
-#include "song.h"
-}
-const size_t SONG_LEN = sizeof(song::melody) / sizeof(song::melody[0]); // пари "частота, поділ": стільки ж виходить звуків і пауз
-Note songNotes[SONG_LEN];                            // пісня в нашому форматі
-const Note* melodyNotes = songNotes;                 // від удару грає пісня з файлу
-const size_t melodyCount = SONG_LEN;                 // її довжина
-
-void loadSong() {                                    // переводить пісню з формату файлу в наш
-  long whole = 60000L * 4 / song::tempo;             // тривалість цілої ноти, мс
-  for (size_t i = 0; i + 1 < SONG_LEN; i += 2) {     // перебираємо ноти
-    int div = song::melody[i + 1];                   // 4 - чверть, 8 - восьма, від'ємне - нота з крапкою
-    long ms = div ? whole / abs(div) : 0;            // тривалість ноти
-    if (div < 0) ms = ms * 3 / 2;                    // крапка подовжує її в півтора раза
-    songNotes[i] = {(uint16_t)song::melody[i], (uint16_t)(ms * 9 / 10)}; // 90% часу звук
-    songNotes[i + 1] = {0, (uint16_t)(ms - ms * 9 / 10)}; // 10% тиша, щоб однакові ноти не зливались
-  }
-}
-#else
-const Note* melodyNotes = SND_MELODY;                // файлу немає: грає вбудована мелодія
-const size_t melodyCount = sizeof(SND_MELODY) / sizeof(SND_MELODY[0]); // її довжина
-void loadSong() {}                                   // переводити нічого
-#endif
+// Пісні з папки songs/: під час збірки scripts/songs.py робить із них songs.h
+struct Song { const char* name; const Note* notes; size_t count; }; // назва, звуки та їхня кількість
+#include "songs.h"                                   // SONGS і SONG_COUNT
+size_t nextSong = 0;                                 // яку пісню запустить наступний удар
+const Note* melodyNotes = nullptr;                   // мелодія, яку востаннє запустив удар
 
 const Note* sndNotes = nullptr;                      // мелодія, що зараз грає (nullptr - тиша)
 size_t sndCount = 0;                                 // скільки в ній звуків
@@ -850,7 +830,7 @@ void announceAlert(AlertLevel lvl) {                 // подає сигнал,
   else playSound(SND_CLEAR, 1);                      // відбій
 }
 
-bool melodyPlaying() { return sndNotes == melodyNotes; } // чи грає зараз мелодія від удару
+bool melodyPlaying() { return sndNotes && sndNotes == melodyNotes; } // чи грає зараз мелодія від удару
 
 bool buzzerShaking() {                               // чи може сигнал тривоги зараз трясти датчик вібрації
   if (melodyPlaying()) return false;                 // під час мелодії удари потрібні, щоб її зупинити
@@ -867,8 +847,14 @@ void toggleMelody(unsigned long now) {               // удар: запуска
     buzzerTone(0);                                   // вимикаємо звук
     Serial.println("Buzzer: shock -> melody stop");  // повідомляємо в монітор
   } else if (activeAlert == ALERT_NONE) {            // під час тривоги мелодію не вмикаємо
-    playSound(melodyNotes, melodyCount, 1);          // граємо один раз, далі зупиниться сама
-    Serial.println("Buzzer: shock -> melody start"); // повідомляємо в монітор
+    Song song = {"built-in", SND_MELODY, sizeof(SND_MELODY) / sizeof(SND_MELODY[0])}; // вбудована мелодія, якщо пісень немає
+    if (SONG_COUNT > 0) {                            // є пісні з папки songs/
+      song = SONGS[nextSong];                        // беремо чергову
+      if (++nextSong >= SONG_COUNT) nextSong = 0;    // наступний запуск зіграє наступну, після останньої - знову першу
+    }
+    melodyNotes = song.notes;                        // запам'ятовуємо, що саме грає
+    playSound(song.notes, song.count, 1);            // граємо один раз, далі зупиниться сама
+    Serial.printf("Buzzer: shock -> melody start (%s)\n", song.name); // повідомляємо в монітор
   } else {                                           // триває тривога
     Serial.println("Buzzer: shock ignored, alert is active"); // пояснюємо в моніторі, чому тихо
     return;                                          // нічого не перемкнули
@@ -1016,7 +1002,6 @@ void setup() {                                       // виконується �
   digitalWrite(LED_PIN, LOW);                        // на старті світлодіод вимкнений
 
   buzzerBegin();                                     // готуємо зумер
-  loadSong();                                        // готуємо пісню з include/song.h, якщо вона є
 
   strip.begin(); strip.clear(); strip.show();        // запускаємо, очищаємо й застосовуємо вбудований RGB
   bar.begin();   bar.clear();   bar.show();          // те саме для планки
