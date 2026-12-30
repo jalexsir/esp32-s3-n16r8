@@ -746,6 +746,20 @@ const Note SND_RED[]    = {{2000, 300}, {2700, 300}, {2000, 300}, {2700, 300}, {
 const Note SND_YELLOW[] = {{2300, 200}, {0, 200}, {2300, 200}, {0, 600}}; // жовта тривога: подвійні короткі сигнали
 const Note SND_CLEAR[]  = {{2000, 1500}};            // відбій: один довгий рівний сигнал
 
+// Мелодія від удару: {частота в Гц, тривалість у мс}, частота 0 - пауза. Ноти можна замінити на свої
+#define N(f, ms) {f, (ms) * 3 / 4}, {0, (ms) / 4}    // уривчаста нота: 3/4 часу звук, 1/4 тиша
+const Note SND_MELODY[] = {                          // власна мелодія в дусі похмурого детектива, ля мінор
+  N(880, 360), N(1047, 180), N(988, 180), N(880, 180), N(831, 360), {0, 180}, // фраза 1: крадеться вниз
+  N(880, 360), N(1319, 180), N(1245, 180), N(1319, 180), N(1047, 360), {0, 180}, // фраза 2: запитання
+  N(1175, 360), N(1397, 180), N(1319, 180), N(1175, 180), N(1047, 360), {0, 180}, // фраза 3: вище
+  N(988, 180), N(1047, 180), N(988, 180), N(831, 180), N(659, 540), {0, 360}, // фраза 4: провал униз
+  N(1319, 180), N(1319, 180), {0, 180}, N(1397, 180), N(1319, 360), {0, 180}, // фраза 5: кроки
+  N(1175, 180), N(1175, 180), {0, 180}, N(1319, 180), N(1175, 360), {0, 180}, // фраза 6: кроки нижче
+  N(1047, 180), N(988, 180), N(932, 180), N(880, 180), N(831, 360), N(988, 360), // фраза 7: хроматичний спуск
+  N(880, 540), {0, 360}, N(1760, 180), N(1661, 180), {1760, 900}, // кінець: тиша і крапка вгорі
+};
+#undef N
+
 const Note* sndNotes = nullptr;                      // мелодія, що зараз грає (nullptr - тиша)
 size_t sndCount = 0;                                 // скільки в ній звуків
 size_t sndIndex = 0;                                 // який звук грає зараз
@@ -785,6 +799,7 @@ void updateBuzzer() {                                // веде мелодію 
   if (!sndNotes) return;                             // нічого не грає - виходимо
   unsigned long now = millis();                      // поточний час
   if (now - sndNoteStartMs < sndNotes[sndIndex].ms) return; // поточний звук ще не закінчився
+  unsigned long noteEnd = sndNoteStartMs + sndNotes[sndIndex].ms; // коли він мав закінчитись
   if (++sndIndex >= sndCount) {                      // мелодія дійшла кінця
     sndIndex = 0;                                    // повертаємось на початок
     if (--sndRepeats <= 0) {                         // повторів більше немає
@@ -794,7 +809,7 @@ void updateBuzzer() {                                // веде мелодію 
       return;                                        // виходимо
     }
   }
-  sndNoteStartMs = now;                              // час початку наступного звуку
+  sndNoteStartMs = noteEnd;                          // рахуємо від кінця попереднього звуку, щоб темп не сповільнювався
   buzzerTone(sndNotes[sndIndex].freq);               // вмикаємо його
 }
 
@@ -808,16 +823,36 @@ void announceAlert(AlertLevel lvl) {                 // подає сигнал,
   else playSound(SND_CLEAR, 1);                      // відбій
 }
 
-bool buzzerShaking() {                               // чи може зумер зараз трясти датчик вібрації
-  return sndNotes || (sndEndedMs > 0 && millis() - sndEndedMs < 200); // грає або щойно замовк
+bool melodyPlaying() { return sndNotes == SND_MELODY; } // чи грає зараз мелодія від удару
+
+bool buzzerShaking() {                               // чи може сигнал тривоги зараз трясти датчик вібрації
+  if (melodyPlaying()) return false;                 // під час мелодії удари потрібні, щоб її зупинити
+  return sndNotes || (sndEndedMs > 0 && millis() - sndEndedMs < 200); // грає сигнал або звук щойно замовк
 }
+
+const unsigned long MELODY_GUARD_MS = 700;           // після удару стільки мс не реагуємо, щоб його відлуння не перемкнуло мелодію назад
+unsigned long melodyToggledMs = 0;                   // коли мелодію востаннє запустили чи зупинили
+
+void toggleMelody(unsigned long now) {               // удар: запускає мелодію або зупиняє її
+  if (melodyPlaying()) {                             // мелодія грає - зупиняємо
+    sndNotes = nullptr;                              // більше нічого не грає
+    sndEndedMs = now;                                // запам'ятовуємо, коли замовкли
+    buzzerTone(0);                                   // вимикаємо звук
+  } else if (activeAlert == ALERT_NONE) {            // під час тривоги мелодію не вмикаємо
+    playSound(SND_MELODY, 1);                        // граємо один раз, далі зупиниться сама
+  } else return;                                     // тривога: нічого не перемкнули
+  melodyToggledMs = now;                             // запам'ятовуємо момент перемикання
+}
+
 void checkShockSensor() {                            // перевіряє, чи був удар
   if (!shockFlag) return;                            // якщо прапорця немає - виходимо
   shockFlag = false;                                 // скидаємо прапорець
   if (buzzerShaking()) return;                       // це міг бути сам зумер, а не удар
   unsigned long now = millis();                      // поточний час
   if (now - lastShockMs < SHOCK_DEBOUNCE_MS) return; // занадто швидко після попереднього - ігноруємо
+  if (melodyToggledMs > 0 && now - melodyToggledMs < MELODY_GUARD_MS) return; // це ще відлуння попереднього удару
   lastShockMs = now;                                 // запам'ятовуємо час удару
+  toggleMelody(now);                                 // запускаємо або зупиняємо мелодію
 
   scatterDots(2.5f, 6.0f);                           // літера розлітається з великою швидкістю
   if (!blinkingActive) startFiveRedBlinks();         // якщо блимання ще немає - запускаємо
