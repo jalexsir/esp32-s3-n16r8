@@ -11,14 +11,14 @@
 #include <math.h>                                    // математика: sin, cos, sqrt, pow, hypot
 #include <time.h>                                    // робота з датою й часом
 
-// ---------- Wi-Fi та Ukraine Alarm API ----------  // розділ: мережа та сервіс тривог
+// ---------- Wi-Fi та UA Siren API ----------       // розділ: мережа та сервіс тривог
 const char* WIFI_SSID = "Xia";                       // назва Wi-Fi мережі (2.4 ГГц)
 const char* WIFI_PASS = "Glock19_2022";              // пароль Wi-Fi мережі
 
-const char* ALERTS_REGION_ID = "632";
-const char* ALERTS_API_KEY   = "8dc49844:9ca811fc7a1116fc8c97a06d54bd7028";
+// API тривог: дзеркало UkraineAlarm v3 без ключа    // документація: https://siren.pp.ua/docs/?api=v3
+const char* ALERTS_REGION_ID = "632";                // номер регіону: 632 - Івано-Франківська громада (список: /api/v3/regions)
 String alertsUrl() {                                 // збирає повну адресу запиту
-  return String("https://api.ukrainealarm.com/api/v3/alerts/") + ALERTS_REGION_ID; // адреса сервісу + номер регіону
+  return String("https://siren.pp.ua/api/v3/alerts/") + ALERTS_REGION_ID; // адреса сервісу + номер регіону
 }                                                    // кінець alertsUrl
 
 const unsigned long WIFI_RETRY_MS        = 10000;    // як часто повторюємо підключення до Wi-Fi, мс
@@ -308,11 +308,12 @@ void recordRequest(int code) {                       // запам'ятовує 
   portEXIT_CRITICAL(&alertMux);                      // виходимо із захищеної секції
 }                                                    // кінець recordRequest
 
+void publishAfterError(unsigned long now) {          // публікує стан після невдалого запиту
+  AlertLevel fresh = cachedFreshLevel(now);          // останній відомий рівень, якщо він не старший за ALERT_STALE_MS
+  setAlertState(fresh, fresh != ALERT_NONE ? cachedSinceIso : "", false, now + ALERT_POLL_MS); // публікуємо його для loop
+}                                                    // кінець publishAfterError
+
 void fetchAlertLevelOnce(unsigned long now) {        // робить один запит до сервера і оновлює стан тривоги
-  if (!ALERTS_API_KEY || ALERTS_API_KEY[0] == '\0') { // якщо ключ API порожній
-    setAlertState(ALERT_NONE, "", false, 0);         // тривоги немає, запитів не робимо
-    return;                                          // виходимо
-  }                                                  // кінець перевірки ключа
   if (WiFi.status() != WL_CONNECTED) return;         // без Wi-Fi запит неможливий
 
   unsigned long waitUntil = computeWaitUntil(now);   // коли можна запитувати
@@ -330,7 +331,6 @@ void fetchAlertLevelOnce(unsigned long now) {        // робить один з
   HTTPClient http;                                   // HTTP-клієнт
   http.setTimeout(5000);                             // максимум 5 секунд очікування відповіді
   http.begin(client, alertsUrl());                   // готуємо запит за адресою регіону
-  http.addHeader("Authorization", ALERTS_API_KEY);   // передаємо ключ API в заголовку
   http.addHeader("Accept", "application/json");      // просимо відповідь у форматі JSON
 
   int code = http.GET();                             // виконуємо запит; code - код відповіді (200, 429...)
@@ -357,8 +357,8 @@ void fetchAlertLevelOnce(unsigned long now) {        // робить один з
 
   if (code != 200) {                                 // будь-яка інша помилка
     saveAlertCache();                                // зберігаємо кеш
-    setAlertState(ALERT_NONE, "", false, 0);         // вважаємо, що тривоги немає
-    Serial.printf("Alerts: HTTP %d -> no alarm\n", code); // повідомляємо код помилки
+    publishAfterError(now);                          // помилка - це не відбій: тримаємо останній відомий стан
+    Serial.printf("Alerts: HTTP %d, keep last state\n", code); // повідомляємо код помилки
     return;                                          // виходимо
   }                                                  // кінець обробки помилки
 
@@ -366,7 +366,7 @@ void fetchAlertLevelOnce(unsigned long now) {        // робить один з
   DeserializationError err = deserializeJson(doc, payload); // розбираємо відповідь сервера
   if (err) {                                         // JSON пошкоджений
     saveAlertCache();                                // зберігаємо кеш
-    setAlertState(ALERT_NONE, "", false, 0);         // вважаємо, що тривоги немає
+    publishAfterError(now);                          // помилка - це не відбій: тримаємо останній відомий стан
     Serial.printf("Alerts: JSON error %s\n", err.c_str()); // друкуємо причину помилки
     return;                                          // виходимо
   }                                                  // кінець обробки помилки JSON
