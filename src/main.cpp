@@ -261,22 +261,10 @@ time_t parseIsoUtc(const char* iso) {                // перетворює т�
   if (!iso || !iso[0]) return 0;                     // порожній рядок - результату немає
   int yr, mo, dy, hr, mn, sc;                        // рік, місяць, день, година, хвилина, секунда
   if (sscanf(iso, "%d-%d-%dT%d:%d:%d", &yr, &mo, &dy, &hr, &mn, &sc) != 6) return 0; // розбираємо текст; якщо не вийшло - 0
-  struct tm t = {0};                                 // структура дати й часу, спочатку нулі
-  t.tm_year = yr - 1900;                             // рік відраховується від 1900
-  t.tm_mon = mo - 1;                                 // місяць від 0 до 11
-  t.tm_mday = dy;                                    // день місяця
-  t.tm_hour = hr;                                    // година
-  t.tm_min = mn;                                     // хвилина
-  t.tm_sec = sc;                                     // секунда
-  char* oldTz = getenv("TZ");                        // запам'ятовуємо поточний часовий пояс
-  String prevTz = oldTz ? String(oldTz) : "";        // копіюємо його в текст
-  setenv("TZ", "UTC0", 1);                           // тимчасово ставимо UTC
-  tzset();                                           // застосовуємо часовий пояс
-  time_t res = mktime(&t);                           // рахуємо секунди з 1970 року
-  if (oldTz) setenv("TZ", prevTz.c_str(), 1);        // повертаємо старий часовий пояс
-  else unsetenv("TZ");                               // або прибираємо змінну, якщо її не було
-  tzset();                                           // застосовуємо повернення
-  return res;                                        // віддаємо результат
+  // Рахуємо самі, без зміни TZ: він спільний для обох потоків // інакше інший потік міг би на мить побачити час UTC
+  if (mo <= 2) { yr--; mo += 12; }                   // рік починаємо з березня, щоб 29 лютого було останнім днем
+  long days = 365L * yr + yr / 4 - yr / 100 + yr / 400 + (153 * (mo - 3) + 2) / 5 + dy - 1 - 719468L; // дні від 1970-01-01
+  return (time_t)days * 86400 + hr * 3600L + mn * 60 + sc; // секунди з 1970 року (UTC)
 }                                                    // кінець parseIsoUtc
 
 AlertLevel cachedFreshLevel(unsigned long now) {     // віддає кешовану тривогу, якщо вона ще свіжа
@@ -617,10 +605,12 @@ void renderAlertScreen(AlertLevel lvl, const char* sinceIso) { // екран т�
   int w1 = u8g2.getUTF8Width(line1);                 // ширина рядка в пікселях
   u8g2.drawUTF8((SCREEN_W - w1) / 2, 28, line1);     // малюємо по центру на висоті 28
 
-  if (sinceIso && sinceIso[0]) {                     // якщо відомий час початку тривоги
+  time_t since = sinceIso ? parseIsoUtc(sinceIso) : 0; // час початку тривоги із сервера (UTC) у секундах
+  if (since > 0) {                                   // якщо відомий час початку тривоги
+    struct tm lt;                                    // структура місцевого часу
+    localtime_r(&since, &lt);                        // переводимо в київський час (літній/зимовий - автоматично)
     char buf[32];                                    // буфер для тексту "З ГГ:ХХ"
-    snprintf(buf, sizeof(buf), "З %s", sinceIso + (strlen(sinceIso) >= 16 ? 11 : 0)); // "З " + частина рядка після дати
-    if (strlen(sinceIso) >= 16) buf[7] = '\0';       // обрізаємо рядок (увага: через 2-байтову "З" тут обрізається зайвий символ)
+    snprintf(buf, sizeof(buf), "З %02d:%02d", lt.tm_hour, lt.tm_min); // формуємо текст
     int w2 = u8g2.getUTF8Width(buf);                 // ширина другого рядка
     u8g2.drawUTF8((SCREEN_W - w2) / 2, 48, buf);     // малюємо по центру на висоті 48
   }                                                  // кінець блоку часу
