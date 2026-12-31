@@ -1,3 +1,4 @@
 .pio/
 include/secrets.h
-songs/*.ino
+songs/**/*.ino
+!songs/newyear/default.ino

@@ -1023,6 +1023,61 @@ void setup() {                                       // виконується �
   playSound(SND_BOOT, 1);                            // короткий сигнал старту, коли вся довга підготовка вже позаду
 }                                                    // кінець setup
 
+// ---------- Святкування Нового Року ----------     // розділ: музика і блиск, коли відлік дійшов нуля
+const unsigned long NY_SPARKLE_MS = 60000;           // скільки блищати щонайменше, мс (якщо музика довша - до її кінця)
+const unsigned long NY_LATE_MS = 10UL * 60UL * 1000UL; // якщо опівночі тривога, чекаємо її кінця до 10 хв
+bool nyCelebrating = false;                          // чи йде зараз святкування
+bool nyPending = false;                              // Новий Рік настав, але святкування ще не почалось
+unsigned long nyPendingMs = 0;                       // коли настав
+unsigned long nyStartMs = 0;                         // коли почалось святкування
+long prevToNewYear = -1;                             // попереднє значення відліку
+uint8_t sparkLevel[BAR_COUNT] = {0};                 // яскравість кожної іскри
+uint16_t sparkHue[BAR_COUNT] = {0};                  // колір кожної іскри
+unsigned long lastSparkMs = 0;                       // коли востаннє оновлювали іскри
+
+void startCelebration() {                            // запускає музику і блиск
+  Song song = NEW_YEAR_SONG;                         // пісня з songs/newyear/
+  if (song.count == 0) song = {"built-in", SND_MELODY, sizeof(SND_MELODY) / sizeof(SND_MELODY[0])}; // пісні немає - вбудована
+  melodyNotes = song.notes;                          // удар зможе зупинити музику
+  playSound(song.notes, song.count, 2);              // граємо двічі
+  melodyToggledMs = millis();                        // і не реагуємо на удар першу мить
+  nyCelebrating = true;                              // блищимо
+  nyStartMs = millis();                              // час початку
+  Serial.printf("New Year: celebration (%s)\n", song.name); // повідомляємо в монітор
+}
+
+void updateCelebration(AlertLevel alert) {           // вирішує, коли почати і коли закінчити
+  unsigned long now = millis();                      // поточний час
+  long toNy = secondsToNewYear();                    // скільки лишилось
+  if (prevToNewYear > 0 && toNy == 0) { nyPending = true; nyPendingMs = now; } // відлік щойно дійшов нуля (після перезапуску пізніше не спрацює)
+  prevToNewYear = toNy;                              // запам'ятовуємо для наступного разу
+  if (Serial.available() && Serial.read() == 'n') { nyPending = true; nyPendingMs = now; } // перевірка: літера n у моніторі порту
+
+  if (nyPending && now - nyPendingMs > NY_LATE_MS) nyPending = false; // тривога затягнулась - уже не святкуємо
+  bool signalPlaying = sndNotes && !melodyPlaying(); // чи звучить сигнал тривоги, відбою або старту
+  if (nyPending && alert == ALERT_NONE && !signalPlaying) { // ніщо не заважає
+    nyPending = false;                               // починаємо лише один раз
+    startCelebration();                              // музика і блиск
+  }
+  if (nyCelebrating && now - nyStartMs >= NY_SPARKLE_MS && !melodyPlaying()) nyCelebrating = false; // час минув і музика стихла
+}
+
+void updateSparkle() {                               // яскраві випадкові іскри на планці з 8 діодів
+  if (blinkingActive) return;                        // під час блимання від удару планкою керує інша логіка
+  unsigned long now = millis();                      // поточний час
+  if (now - lastSparkMs < 40) return;                // 25 оновлень на секунду
+  lastSparkMs = now;                                 // запам'ятовуємо момент
+  for (int i = 0; i < BAR_COUNT; i++) {              // для кожного діода
+    sparkLevel[i] = sparkLevel[i] * 3 / 4;           // стара іскра швидко згасає
+    if (random(100) < 14) {                          // випадково спалахує нова
+      sparkLevel[i] = 255;                           // на повну яскравість
+      sparkHue[i] = random(0, 65536);                // випадковим кольором
+    }
+    bar.setPixelColor(i, Adafruit_NeoPixel::ColorHSV(sparkHue[i], 255, sparkLevel[i])); // колір діода
+  }
+  bar.show();                                        // виводимо на планку
+}
+
 void loop() {                                        // виконується безперервно після setup
   updateWiFi();                                      // стежимо за Wi-Fi і перепідключаємось при потребі
   checkShockSensor();                                // перевіряємо вібрацію
@@ -1033,6 +1088,7 @@ void loop() {                                        // виконується �
   AlertLevel alert = getAlertState(sinceBuf, sizeof(sinceBuf), &rateLimit429, &nextMs); // читаємо стан тривоги з фонового потоку
 
   announceAlert(alert);                              // сигнал, якщо тривога почалась, змінилась або скінчилась
+  updateCelebration(alert);                          // Новий Рік: музика і блиск (після сигналів, щоб відбій її не перебив)
   updateBuzzer();                                    // ведемо мелодію зумера
 
   uint32_t wifiDrops = 0;                            // кількість розривів Wi-Fi
@@ -1048,7 +1104,7 @@ void loop() {                                        // виконується �
       lastFrameMs = now;                             // запам'ятовуємо час кадру
       renderAlertScreen(alert, sinceBuf);            // малюємо екран тривоги
     }                                                // кінець блоку кадру
-  } else if (!wifiConnected && !blinkingActive) {    // режим 2: немає Wi-Fi
+  } else if (!wifiConnected && !blinkingActive && !nyCelebrating) { // режим 2: немає Wi-Fi (святкуванню він не потрібен)
     clearAlertIndicators();                          // тривоги немає: гасимо тривожні індикатори
     if (!rgbIsOff) {                                 // якщо вбудований RGB ще світиться
       setAllIndicatorsRgb(0, 0, 0, false);           // гасимо всі індикатори
@@ -1061,7 +1117,8 @@ void loop() {                                        // виконується �
   } else {                                           // режим 3: звичайна робота (речення з крапок і хвилі)
     if (!blinkingActive) clearAlertIndicators();     // після відбою тривоги гасимо індикатори перед звичайною анімацією
     updateFiveRedBlinks();                           // ведемо блимання від удару, якщо воно триває
-    updateFlowingStrip();                            // рухаємо хвилю на планці
+    if (nyCelebrating) updateSparkle();              // Новий Рік: іскри на планці
+    else updateFlowingStrip();                       // інакше рухаємо хвилю на планці
     unsigned long now = millis();                    // поточний час
     long toNy = secondsToNewYear();                  // скільки лишилось до Нового Року
     bool nyReached = (toNy == 0);                    // чи Новий Рік уже настав
